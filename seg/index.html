@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cartilage segmentation review</title>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600&family=Inter:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a reading-room tool: quiet, exact, no decoration
+   IDEA: a PACS MPR layout, four viewports and a findings list
+   PICTURE: the source CT with each cartilage label overlaid, linked to a 3D model of the same labels
+   COLOUR and TYPE: black viewports, label colours matching the playground; Barlow Semi Condensed + Inter
+   LAYOUT: 2x2 viewports left, controls and marks right; stacks under 900px */
+:root{color-scheme:dark;--bg:#0b0c0e;--panel:#131519;--line:#262a31;--ink:#e9e6e1;--dim:#9a9ea6;--acc:#e07a6c}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 Inter,system-ui,sans-serif}
+.app{display:grid;grid-template-columns:minmax(0,1fr) 320px;height:100vh;height:100dvh}
+.grid{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:2px;background:#222}
+.vp{position:relative;background:#000;overflow:hidden;touch-action:none}
+.vp canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.vp .t{position:absolute;left:8px;top:5px;font:500 13px 'Barlow Semi Condensed',sans-serif;color:var(--dim);pointer-events:none}
+.vp .o{position:absolute;font:600 12px 'Barlow Semi Condensed',sans-serif;color:#8a8f98;pointer-events:none}
+aside{background:var(--panel);border-left:1px solid var(--line);overflow-y:auto;padding:16px 18px 24px}
+h1{font:600 24px/1.1 'Barlow Semi Condensed',sans-serif;margin:0 0 6px}
+.sub{color:var(--dim);margin:0 0 12px;font-size:13px}
+h2{font:600 14px 'Barlow Semi Condensed',sans-serif;color:var(--dim);margin:16px 0 6px}
+.read{font-variant-numeric:tabular-nums;background:#0d0f12;border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:13px}
+.read b{font-weight:500;color:#fff}
+.row{display:flex;gap:6px;flex-wrap:wrap}
+button{font:500 13px Inter,sans-serif;color:var(--ink);background:#1d2026;border:1px solid var(--line);border-radius:6px;min-height:36px;padding:0 12px;cursor:pointer}
+button[aria-pressed=true]{border-color:var(--acc);background:rgba(224,122,108,.16)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.tog{display:flex;align-items:center;gap:8px;min-height:30px;cursor:pointer}
+.tog input{width:16px;height:16px;accent-color:var(--acc)}
+.sw{width:11px;height:11px;border-radius:2px;flex:none}
+input[type=text]{width:100%;font:16px Inter,sans-serif;background:#0d0f12;color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:7px 9px}
+input[type=range]{width:100%;accent-color:var(--acc)}
+ol{padding-left:20px;margin:8px 0;font-size:13px}
+ol li{margin:5px 0}
+ol li button{min-height:26px;padding:0 7px;font-size:12px;margin-left:6px}
+.note{color:var(--dim);font-size:12px}
+@media(max-width:900px){.app{grid-template-columns:1fr;height:auto}.grid{height:92vw;min-height:420px}aside{border-left:0}}
+</style></head><body>
+<div class="app">
+  <div class="grid">
+    <div class="vp" id="vAx"><canvas></canvas><span class="t">Axial</span></div>
+    <div class="vp" id="vCo"><canvas></canvas><span class="t">Coronal</span></div>
+    <div class="vp" id="vSa"><canvas></canvas><span class="t">Sagittal</span></div>
+    <div class="vp" id="v3"><canvas id="gl"></canvas><span class="t">3D labels (native space) · click a surface to jump there</span></div>
+  </div>
+  <aside>
+    <h1>Cartilage segmentation review</h1>
+    <p class="sub">The well-ossified neck CT at its original 0.49 × 0.49 × 0.5 mm grid, with the labels used in the larynx playground. Click or drag in any view to move the crosshair; scroll to step slices.</p>
+    <div class="read" id="read"></div>
+    <h2>Window</h2>
+    <div class="row"><button data-w="bone" aria-pressed="true">Bone</button><button data-w="soft" aria-pressed="false">Soft tissue</button><button data-w="wide" aria-pressed="false">Wide</button></div>
+    <h2>Overlay</h2>
+    <div id="layers"></div>
+    <label class="tog"><input type="checkbox" id="raw" checked><span class="sw" style="background:#38e0ff"></span>Raw ossification threshold (outline)</label>
+    <label class="tog"><input type="checkbox" id="mod" checked><span class="sw" style="background:#ff4fd8"></span>Modeled, not from voxels (cricoid arch)</label>
+    <label for="opa" class="note">Label fill opacity</label><input id="opa" type="range" min="0" max="0.8" step="0.05" value="0.35">
+    <h2>Marks</h2>
+    <input type="text" id="note" placeholder="Note for the crosshair point, e.g. vessel fused to posterior border">
+    <div class="row" style="margin-top:6px"><button id="add">Mark crosshair</button><button id="copy">Copy all marks</button></div>
+    <ol id="marks"></ol>
+    <p class="note" id="copied"></p>
+    <p class="note">Paste the copied marks back into the chat; each one carries the image number, slice position and the label it falls in, so I can find the exact voxels.</p>
+  </aside>
+</div>
+<script src="../engine.js"></script>
+<script>
+{
+const $=id=>document.getElementById(id);
+const COLS={1:[236,219,173],2:[158,200,245],3:[247,158,133],4:[158,219,163],5:[214,189,242]};
+const NAMES={1:'Thyroid',2:'Cricoid',3:'Right arytenoid',4:'Left arytenoid',5:'Hyoid'};
+const MESHC={thyroid:1,cricoid:2,arytenoid_r:3,arytenoid_l:4,hyoid:5};
+const WIN={bone:[400,1800],soft:[60,400],wide:[300,2400]};
+let I,ct,lab,Z,Y,X,sp,cur,win='bone',show={1:1,2:1,3:1,4:1,5:1},opa=0.35,marks=[];
+async function b64gz(url){const t=(await (await fetch(url)).text()).trim();const bs=atob(t);const u=new Uint8Array(bs.length);for(let i=0;i<bs.length;i++)u[i]=bs.charCodeAt(i);
+  const ds=new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'));return new Uint8Array(await new Response(ds).arrayBuffer());}
+async function b64(url){const t=(await (await fetch(url)).text()).trim();const bs=atob(t);const u=new Uint8Array(bs.length);for(let i=0;i<bs.length;i++)u[i]=bs.charCodeAt(i);return u.buffer;}
+const at=(z,y,x)=>(z*Y+y)*X+x;
+function hu(u){return I.ctmap[0]+u*I.ctmap[1]/255;}
+// ---- MPR drawing ----
+const panes={ax:{el:$('vAx')},co:{el:$('vCo')},sa:{el:$('vSa')}};
+function geom(k){ // returns width/height in voxels and mm, plus sampler(r,c)->index
+  if(k==='ax')return{w:X,h:Y,mw:X*sp[2],mh:Y*sp[1],f:(r,c)=>at(cur[0],r,c)};
+  if(k==='co')return{w:X,h:Z,mw:X*sp[2],mh:Z*sp[0],f:(r,c)=>at(Z-1-r,cur[1],c)};
+  return{w:Y,h:Z,mw:Y*sp[1],mh:Z*sp[0],f:(r,c)=>at(Z-1-r,c,cur[2])};
+}
+function fit(k){const p=panes[k],g=geom(k),W=p.el.clientWidth,H=p.el.clientHeight;const s=Math.min(W/g.mw,H/g.mh)*0.96;return{s,ox:(W-g.mw*s)/2,oy:(H-g.mh*s)/2,g,W,H};}
+function draw(k){
+  const p=panes[k],cv=p.el.querySelector('canvas'),r=devicePixelRatio||1;
+  const W=p.el.clientWidth,H=p.el.clientHeight; if(cv.width!==W*r){cv.width=W*r;cv.height=H*r;}
+  const ctx=cv.getContext('2d'); ctx.setTransform(r,0,0,r,0,0); ctx.fillStyle='#000'; ctx.fillRect(0,0,W,H);
+  const F=fit(k),g=F.g; const img=new ImageData(g.w,g.h); const d=img.data;
+  const [L,Wd]=WIN[win], lo=L-Wd/2;
+  const rawOn=$('raw').checked, modOn=$('mod').checked;
+  const lv=(rr,cc)=>{if(rr<0||cc<0||rr>=g.h||cc>=g.w)return -1;return lab[g.f(rr,cc)]&7;};
+  const rv=(rr,cc)=>{if(rr<0||cc<0||rr>=g.h||cc>=g.w)return 0;return (lab[g.f(rr,cc)]>>3)&1;};
+  for(let rr=0;rr<g.h;rr++)for(let cc=0;cc<g.w;cc++){
+    const i=g.f(rr,cc),o=(rr*g.w+cc)*4; let v=(hu(ct[i])-lo)/Wd*255; v=v<0?0:v>255?255:v;
+    let R=v,G=v,B=v; const l=lab[i]&7;
+    if(l&&show[l]){const c=COLS[l]; const edge=lv(rr-1,cc)!==l||lv(rr+1,cc)!==l||lv(rr,cc-1)!==l||lv(rr,cc+1)!==l; const a=edge?0.95:opa; R=R*(1-a)+c[0]*a;G=G*(1-a)+c[1]*a;B=B*(1-a)+c[2]*a;}
+    if(rawOn&&((lab[i]>>3)&1)&&(!rv(rr-1,cc)||!rv(rr+1,cc)||!rv(rr,cc-1)||!rv(rr,cc+1))){R=56;G=224;B=255;}
+    if(modOn&&((lab[i]>>4)&1)&&((rr+cc)%3===0)){R=255;G=79;B=216;}
+    d[o]=R;d[o+1]=G;d[o+2]=B;d[o+3]=255;
+  }
+  const off=p.off||(p.off=document.createElement('canvas')); off.width=g.w; off.height=g.h; off.getContext('2d').putImageData(img,0,0);
+  ctx.imageSmoothingEnabled=false; ctx.drawImage(off,F.ox,F.oy,g.mw*F.s,g.mh*F.s);
+  // crosshair
+  const [cx,cy]=k==='ax'?[cur[2],cur[1]]:k==='co'?[cur[2],Z-1-cur[0]]:[cur[1],Z-1-cur[0]];
+  const px=F.ox+(cx+0.5)*g.mw/g.w*F.s, py=F.oy+(cy+0.5)*g.mh/g.h*F.s;
+  ctx.strokeStyle='rgba(224,122,108,.8)';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(px,F.oy);ctx.lineTo(px,py-8);ctx.moveTo(px,py+8);ctx.lineTo(px,F.oy+g.mh*F.s);ctx.moveTo(F.ox,py);ctx.lineTo(px-8,py);ctx.moveTo(px+8,py);ctx.lineTo(F.ox+g.mw*F.s,py);ctx.stroke();
+  // marks on this slice
+  ctx.fillStyle='#ffd34d';ctx.font='600 12px Barlow Semi Condensed,sans-serif';
+  marks.forEach((m,j)=>{const on=k==='ax'?m.v[0]===cur[0]:k==='co'?m.v[1]===cur[1]:m.v[2]===cur[2]; if(!on)return;
+    const [mx,my]=k==='ax'?[m.v[2],m.v[1]]:k==='co'?[m.v[2],Z-1-m.v[0]]:[m.v[1],Z-1-m.v[0]];
+    const qx=F.ox+(mx+0.5)*g.mw/g.w*F.s,qy=F.oy+(my+0.5)*g.mh/g.h*F.s; ctx.beginPath();ctx.arc(qx,qy,4,0,7);ctx.fill();ctx.fillText(String(j+1),qx+6,qy-5);});
+  // orientation
+  ctx.fillStyle='#8a8f98';ctx.font='600 12px Barlow Semi Condensed,sans-serif';
+  const tags=k==='ax'?['A','P','R','L']:k==='co'?['S','I','R','L']:['S','I','A','P'];
+  ctx.fillText(tags[0],W/2-4,16);ctx.fillText(tags[1],W/2-4,H-6);ctx.fillText(tags[2],6,H/2);ctx.fillText(tags[3],W-14,H/2);
+}
+function pick(k,e){const F=fit(k),g=F.g,b=panes[k].el.getBoundingClientRect();
+  const c=Math.floor((e.clientX-b.left-F.ox)/(g.mw*F.s)*g.w), r=Math.floor((e.clientY-b.top-F.oy)/(g.mh*F.s)*g.h);
+  if(c<0||r<0||c>=g.w||r>=g.h)return;
+  if(k==='ax'){cur[1]=r;cur[2]=c;} else if(k==='co'){cur[0]=Z-1-r;cur[2]=c;} else {cur[0]=Z-1-r;cur[1]=c;}
+  redraw();}
+function step(k,dlt){const a=k==='ax'?0:k==='co'?1:2,lim=[Z,Y,X][a];cur[a]=Math.max(0,Math.min(lim-1,cur[a]+dlt));redraw();}
+function lps(v){return [I.origin[0]+v[2]*sp[2],I.origin[1]+v[1]*sp[1],I.origin[2]+v[0]*sp[0]];}
+function readout(){const i=at(...cur),l=lab[i]&7,p=lps(cur);
+  $('read').innerHTML=`Axial image <b>#${I.instance[cur[0]]}</b> · z ${p[2].toFixed(1)} mm<br>x ${p[0].toFixed(1)} · y ${p[1].toFixed(1)} mm (LPS)<br>HU <b>${Math.round(hu(ct[i]))}</b> · ${l?'<b>'+NAMES[l]+'</b>':'no label'}${(lab[i]>>3)&1?' · in raw threshold':''}${(lab[i]>>4)&1?' · modeled':''}`;}
+// ---- 3D ----
+let E,M3={},orb={y:0.6,x:0.2,d:150},marker;
+function disp(v){const p=lps(v);return [p[0],p[2],-p[1]];}
+function frame(){
+  const cv=$('gl');E.resize();
+  const ctr=disp([Z/2,Y/2,X/2]); const eye=add(ctr,[orb.d*Math.cos(orb.x)*Math.sin(orb.y),orb.d*Math.sin(orb.x),orb.d*Math.cos(orb.x)*Math.cos(orb.y)]);
+  for(const n in M3)M3[n].visible=!!show[MESHC[n]];
+  E.bones[4]=M4.trans(disp(cur));
+  const P=M4.persp(0.6,cv.width/cv.height,2,1000),V=M4.lookAt(eye,ctr,[0,1,0]); E.render(P,V,{bg:[0.03,0.035,0.04]});
+  E.lastP=P;E.lastV=V;E.eye=eye;
+}
+function pick3(e){const cv=$('gl'),b=cv.getBoundingClientRect();const nx=(e.clientX-b.left)/b.width*2-1,ny=-((e.clientY-b.top)/b.height*2-1);
+  const P=E.lastP,V=E.lastV; const t=1/P[5]; const dirC=[nx*t*(cv.width/cv.height),ny*t,-1];
+  const R=[V[0],V[4],V[8],V[1],V[5],V[9],V[2],V[6],V[10]]; // inverse rotation (transpose)
+  const dir=norm([R[0]*dirC[0]+R[3]*dirC[1]+R[6]*dirC[2],R[1]*dirC[0]+R[4]*dirC[1]+R[7]*dirC[2],R[2]*dirC[0]+R[5]*dirC[1]+R[8]*dirC[2]]);
+  const o=E.eye; let best=1e9,hit=null;
+  for(const n in M3){const m=M3[n]; if(!m.visible)continue; const p=m.pos,ix=m.idx;
+    for(let i=0;i<ix.length;i+=3){const a=ix[i]*3,b2=ix[i+1]*3,c=ix[i+2]*3;
+      const e1=[p[b2]-p[a],p[b2+1]-p[a+1],p[b2+2]-p[a+2]],e2=[p[c]-p[a],p[c+1]-p[a+1],p[c+2]-p[a+2]];
+      const h=cross(dir,e2),det=dot(e1,h); if(Math.abs(det)<1e-9)continue; const f=1/det,s=[o[0]-p[a],o[1]-p[a+1],o[2]-p[a+2]];
+      const u=f*dot(s,h); if(u<0||u>1)continue; const q=cross(s,e1),vv=f*dot(dir,q); if(vv<0||u+vv>1)continue; const tt=f*dot(e2,q); if(tt>0&&tt<best){best=tt;hit=add(o,scl(dir,tt));}}}
+  if(!hit)return; const z=Math.round((hit[1]-I.origin[2])/sp[0]),y=Math.round((-hit[2]-I.origin[1])/sp[1]),x=Math.round((hit[0]-I.origin[0])/sp[2]);
+  cur=[Math.max(0,Math.min(Z-1,z)),Math.max(0,Math.min(Y-1,y)),Math.max(0,Math.min(X-1,x))]; redraw();}
+// ---- marks ----
+function renderMarks(){$('marks').innerHTML=marks.map((m,j)=>`<li>${m.txt.replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')}<button data-j="${j}">Go</button><button data-d="${j}">Remove</button></li>`).join('');}
+function addMark(){const i=at(...cur),l=lab[i]&7,p=lps(cur),n=$('note').value.trim();
+  const txt=`#${marks.length+1} image ${I.instance[cur[0]]} (vox z${cur[0]} y${cur[1]} x${cur[2]}; LPS ${p.map(v=>v.toFixed(1)).join(', ')}) ${l?NAMES[l]:'unlabeled'}${n?' — '+n:''}`;
+  marks.push({v:cur.slice(),txt}); $('note').value=''; renderMarks(); redraw();}
+function redraw(){for(const k in panes)draw(k);readout();}
+async function init(){
+  I=await (await fetch('info.json')).json(); [Z,Y,X]=I.shape; sp=I.spacing;
+  [ct,lab]=await Promise.all([b64gz('ct.b64.txt'),b64gz('lab.b64.txt')]);
+  cur=[Math.round(Z*0.45),Math.round(Y*0.45),Math.round(X/2)];
+  E=new Engine($('gl')); E.bg=[0.03,0.035,0.04];
+  for(const m of I.meshes){const buf=await b64(m.name+'.b64.txt');const q=new Int16Array(buf,0,m.nv*3),pos=new Float32Array(m.nv*3);
+    for(let i=0;i<pos.length;i++)pos[i]=q[i]/64+I.center[i%3];
+    const off=m.nv*6; const idx=new Uint32Array(m.idx32?new Uint32Array(buf.slice(off,off+m.nf*12)):new Uint16Array(buf.slice(off,off+m.nf*6)));
+    M3[m.name]=E.addMesh({pos,idx,color:COLS[MESHC[m.name]].map(v=>v/255),name:m.name,spec:0.2,gloss:25});}
+  const N=12,sp_=[],si=[];for(let a=0;a<=N;a++)for(let b=0;b<=N;b++){const th=a/N*Math.PI,ph=b/N*2*Math.PI;sp_.push(1.4*Math.sin(th)*Math.cos(ph),1.4*Math.cos(th),1.4*Math.sin(th)*Math.sin(ph));}
+  for(let a=0;a<N;a++)for(let b=0;b<N;b++){const k=a*(N+1)+b;si.push(k,k+N+1,k+1,k+1,k+N+1,k+N+2);}
+  marker=E.addMesh({pos:new Float32Array(sp_),idx:new Uint32Array(si),color:[1,0.48,0.42],bone:4,name:'marker'});
+  $('layers').innerHTML=Object.keys(NAMES).map(k=>`<label class="tog"><input type="checkbox" data-k="${k}" checked><span class="sw" style="background:rgb(${COLS[k]})"></span>${NAMES[k]}</label>`).join('');
+  $('layers').onchange=e=>{const k=e.target.dataset.k;if(k){show[k]=e.target.checked?1:0;redraw();}};
+  ['raw','mod'].forEach(i=>$(i).onchange=redraw); $('opa').oninput=e=>{opa=+e.target.value;redraw();};
+  document.querySelectorAll('[data-w]').forEach(b=>b.onclick=()=>{win=b.dataset.w;document.querySelectorAll('[data-w]').forEach(x=>x.setAttribute('aria-pressed',x===b));redraw();});
+  for(const k in panes){const el=panes[k].el;let down=false;
+    el.addEventListener('pointerdown',e=>{down=true;el.setPointerCapture(e.pointerId);pick(k,e);});
+    el.addEventListener('pointermove',e=>{if(down)pick(k,e);}); el.addEventListener('pointerup',()=>down=false);
+    el.addEventListener('wheel',e=>{e.preventDefault();step(k,e.deltaY>0?-1:1);},{passive:false});}
+  const g=$('gl');let dr=null,moved=0;
+  g.addEventListener('pointerdown',e=>{dr={x:e.clientX,y:e.clientY};moved=0;g.setPointerCapture(e.pointerId);});
+  g.addEventListener('pointermove',e=>{if(!dr)return;const dx=e.clientX-dr.x,dy=e.clientY-dr.y;moved+=Math.abs(dx)+Math.abs(dy);dr={x:e.clientX,y:e.clientY};orb.y-=dx*0.008;orb.x=Math.max(-1.4,Math.min(1.4,orb.x+dy*0.006));});
+  g.addEventListener('pointerup',e=>{if(moved<4)pick3(e);dr=null;});
+  g.addEventListener('wheel',e=>{e.preventDefault();orb.d=Math.max(40,Math.min(400,orb.d*Math.exp(e.deltaY*0.001)));},{passive:false});
+  $('add').onclick=addMark;
+  $('note').addEventListener('keydown',e=>{if(e.key==='Enter')addMark();});
+  $('marks').onclick=e=>{const b=e.target;if(b.dataset.j){cur=marks[+b.dataset.j].v.slice();redraw();}if(b.dataset.d){marks.splice(+b.dataset.d,1);renderMarks();redraw();}};
+  $('copy').onclick=async()=>{const t=marks.map(m=>m.txt).join('\n')||'(no marks yet)';try{await navigator.clipboard.writeText(t);$('copied').textContent='Copied '+marks.length+' mark(s).';}catch(err){$('copied').textContent='Copy was blocked; select the list above and copy it by hand.';}};
+  addEventListener('resize',redraw);
+  redraw(); (function loop(){frame();requestAnimationFrame(loop);})();
+  document.title='Cartilage segmentation review'; window.__ready=true;
+}
+init().catch(e=>{document.title='ERR '+e.message;$('read').textContent='Could not load: '+e.message;});
+}
+</script>
+</body></html>
